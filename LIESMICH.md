@@ -78,12 +78,23 @@ Du musst nirgends Gewichte eingeben. Je mehr du einträgst, desto genauer wird e
 - Sicherung: Einfach `daten\filament.db` kopieren, während die App geschlossen ist.
 - Selbsttest jederzeit: `python tests\selbsttest.py`
 
+## Mit dem Homeserver verbinden
+
+Läuft Schichtwerk auf dem Homeserver ([SERVER.md](SERVER.md)), braucht der PC nur noch das Bambu-Studio-Skript:
+
+1. App schließen und die Datenbank auf den Server umziehen (Schritte in SERVER.md).
+2. Im Programmordner die Datei `server.txt` anlegen. Inhalt ist eine Zeile mit der Adresse, zum Beispiel `http://192.168.0.218:8080`.
+
+Ab dann schickt `hook.py` den Verbrauch an den Server, und die Verknüpfung öffnet Schichtwerk im Browser. In Bambu Studio muss nichts geändert werden. Ist der Server aus, wartet die Meldung in `daten\warteschlange` und geht beim nächsten Slicen oder App-Start mit. Ohne `server.txt` läuft alles wie bisher auf dem PC.
+
 ## Dateien
 
 | Datei | Zweck |
 |---|---|
 | `app.py` | Programmfenster |
 | `hook.py` | Post-Processing-Skript für Bambu Studio |
+| `server.py` | Webserver für den Homeserver |
+| `server.txt` | Adresse des Servers (nur, wenn einer benutzt wird) |
 | `fv\` | Parser, Datenbank, Fachlogik, Schnittstelle |
 | `web\` | Oberfläche (HTML/CSS/JS, ohne Internet) |
 | `tests\selbsttest.py` | Selbstprüfung mit der Testdatei |

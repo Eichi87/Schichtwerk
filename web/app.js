@@ -6,6 +6,7 @@ let _bereit = null;
 function bruecke() {
   if (_bereit) return _bereit;
   _bereit = new Promise((resolve) => {
+    if ($('meta[name="schichtwerk-server"]')) return resolve("http");
     if (window.pywebview && window.pywebview.api) return resolve("pywebview");
     let fertig = false;
     window.addEventListener("pywebviewready", () => { if (!fertig) { fertig = true; resolve("pywebview"); } });
@@ -19,13 +20,49 @@ async function api(name, ...args) {
   if (art === "pywebview") {
     r = await window.pywebview.api[name](...args);
   } else if (art === "http") {
-    const antwort = await fetch("/api/" + name, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(args) });
-    r = await antwort.json();
+    const antwort = await fetch("/api/" + name, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(args) })
+      .catch(() => { throw new Error("Server nicht erreichbar"); });
+    r = await antwort.json().catch(() => null);
   } else {
     throw new Error("Keine Verbindung zur App – bitte über die Verknüpfung „Schichtwerk“ starten.");
   }
   if (!r || !r.ok) throw new Error((r && r.fehler) || "Unbekannter Fehler");
   return r.daten;
+}
+// Dateiauswahl: im Programmfenster der Windows-Dialog (Pfad), im Browser Hochladen (Kennung vom Server).
+// Schreibt das Ergebnis ins Feld; dateiAus() liest es wieder aus.
+async function dateiWaehlen(feld, typ) {
+  if (await bruecke() === "pywebview") {
+    const pfad = await api("datei_waehlen", typ);
+    if (pfad) feld.value = pfad;
+    return !!pfad;
+  }
+  const datei = await new Promise((resolve) => {
+    const w = document.createElement("input");
+    w.type = "file";
+    w.accept = typ === "csv" ? ".csv" : ".gcode,.3mf";
+    w.onchange = () => resolve(w.files[0]);
+    w.oncancel = () => resolve(null);
+    w.click();
+  });
+  if (!datei) return false;
+  feld.dataset.kennung = ""; feld.value = `${datei.name} wird hochgeladen…`;
+  try {
+    const antwort = await fetch("/hochladen?name=" + encodeURIComponent(datei.name), { method: "POST", headers: { "X-Schichtwerk": "1" }, body: datei })
+      .catch(() => { throw new Error("Hochladen fehlgeschlagen"); });
+    const r = await antwort.json().catch(() => null);
+    if (!r || !r.ok) throw new Error((r && r.fehler) || "Hochladen fehlgeschlagen");
+    feld.dataset.kennung = r.daten; feld.value = datei.name;
+    return true;
+  } catch (e) { feld.value = ""; throw e; }
+}
+function dateiAus(feld) {
+  return feld.readOnly ? feld.dataset.kennung || "" : feld.value.trim().replace(/^"|"$/g, "");
+}
+// Im Browser gibt es keine Pfade: Feld zeigt nur den Dateinamen, der Knopf daneben entfällt.
+function dateiFeld(feld, knopf, art) {
+  if (art !== "http") return;
+  feld.readOnly = true; feld.placeholder = "Noch keine Datei ausgewählt"; knopf.hidden = true;
 }
 async function versuch(fn, erfolg) {
   try {
@@ -149,7 +186,17 @@ function frage(text, { ja = "OK", nein = "Abbrechen", gefahr = false } = {}) {
 // ---------------------------------------------------------------- Navigation
 const SEITEN = {};
 let aktuelleSeite = null;
-async function navigiere() {
+// Immer nur ein Seitenaufbau zur Zeit. Sonst kann eine langsamere, ältere Seite die neue überschreiben.
+let aufbau = null, nochmal = false;
+function navigiere() {
+  nochmal = true;
+  if (!aufbau) aufbau = (async () => {
+    while (nochmal) { nochmal = false; await baueSeite(); }
+    aufbau = null;
+  })();
+  return aufbau;
+}
+async function baueSeite() {
   const [seite, param] = (location.hash.slice(1) || "uebersicht").split("/");
   aktuelleSeite = seite;
   $$(".seitenleiste a").forEach((a) => a.classList.toggle("aktiv", a.dataset.seite === seite || (seite === "spule" && a.dataset.seite === "bestand")));
@@ -387,7 +434,7 @@ async function importAnsicht(c) {
   c.innerHTML = `<div class="karte">
     <p>Für Drucke, die nicht über das Post-Processing-Skript erfasst wurden – zum Beispiel eine MakerWorld-Datei, die du vom Handy gedruckt hast. Unterstützt werden <strong>.gcode</strong> und geslicte <strong>.gcode.3mf</strong>.</p>
     <div class="zeile">
-      ${art === "pywebview" ? `<button class="primaer" id="im-waehlen">Datei auswählen…</button>` : ""}
+      <button class="primaer" id="im-waehlen">Datei auswählen…</button>
       <input id="im-pfad" placeholder="oder Pfad zur Datei einfügen" style="flex:1;min-width:280px">
       <button id="im-los">Importieren</button>
     </div>
@@ -405,11 +452,10 @@ async function importAnsicht(c) {
     erg.innerHTML = `<div class="meldung ok">Importiert: ${gramm(r.daten.gramm_gesamt)}, ${r.daten.layer_gesamt} Layer.${r.kandidat.ersetzt.length ? " Älterer gleicher Kandidat wurde ersetzt." : ""}</div>`;
     bestaetigenDialog(r.kandidat.id, "gedruckt", () => { location.hash = "#drucke/historie"; neuLaden(); });
   };
-  if ($("#im-waehlen", c)) $("#im-waehlen", c).onclick = async () => {
-    const pfad = await versuch(() => api("datei_waehlen", "gcode"));
-    if (pfad) { $("#im-pfad", c).value = pfad; importiere(pfad); }
-  };
-  $("#im-los", c).onclick = () => importiere($("#im-pfad", c).value.trim().replace(/^"|"$/g, ""));
+  const feld = $("#im-pfad", c);
+  dateiFeld(feld, $("#im-los", c), art);
+  $("#im-waehlen", c).onclick = async () => { if (await versuch(() => dateiWaehlen(feld, "gcode"))) importiere(dateiAus(feld)); };
+  $("#im-los", c).onclick = () => importiere(dateiAus(feld));
 }
 
 async function manuellAnsicht(c) {
@@ -788,11 +834,13 @@ async function druckparameterDialog() {
   const art = await bruecke();
   const el = dialog(`<h2>Druckparameter importieren</h2>
     <p>Setzt AMS-Profil, Düsen-, Bett- und Trockentemperaturen und Hinweise für <strong>alle Filamente</strong> mit gleichem Hersteller und Material. Bestand und Farben bleiben unverändert; leere Zellen ändern nichts.</p>
-    <div class="zeile">${art === "pywebview" ? `<button class="primaer" id="dp-waehlen">Datei auswählen…</button>` : ""}
+    <div class="zeile"><button class="primaer" id="dp-waehlen">Datei auswählen…</button>
       <input id="dp-pfad" placeholder="oder Pfad zur CSV einfügen" style="flex:1;min-width:260px"><button id="dp-pruefen">Prüfen</button></div>
     <div id="dp-vorschau" class="abstand"></div>
     <div class="dialog-fuss"><button data-x="ab">Schließen</button><button class="primaer" data-x="ok" disabled>Übernehmen</button></div>`, { breit: true });
-  const pfad = () => $("#dp-pfad", el).value.trim().replace(/^"|"$/g, "");
+  const feld = $("#dp-pfad", el);
+  dateiFeld(feld, $("#dp-pruefen", el), art);
+  const pfad = () => dateiAus(feld);
   const pruefe = async () => {
     if (!pfad()) return;
     const v = await versuch(() => api("druckparameter_pruefen", pfad()));
@@ -808,10 +856,7 @@ async function druckparameterDialog() {
     $("#dp-pruefen", el).textContent = "Erneut prüfen";
     $("[data-x=ok]", el).disabled = !!z.fehler || !z.filamente;
   };
-  if ($("#dp-waehlen", el)) $("#dp-waehlen", el).onclick = async () => {
-    const p = await versuch(() => api("datei_waehlen", "csv"));
-    if (p) { $("#dp-pfad", el).value = p; pruefe(); }
-  };
+  $("#dp-waehlen", el).onclick = async () => { if (await versuch(() => dateiWaehlen(feld, "csv"))) pruefe(); };
   $("#dp-pruefen", el).onclick = pruefe;
   $("#dp-pfad", el).onkeydown = (e) => { if (e.key === "Enter") pruefe(); };
   $("[data-x=ab]", el).onclick = () => { dialogZu(); neuLaden(); };
@@ -867,18 +912,19 @@ async function importDialog(pfadVorher = "") {
     <p>Eine Zeile = ein Filament mit der Anzahl Rollen. Gleiche Filamente werden nicht doppelt angelegt. Angebrochene Rollen mit <strong>Restgewicht</strong> (netto) oder <strong>Brutto</strong> (gewogen mit Spule). Art <em>Leerspule</em> legt einen Spulentyp an und füllt den Leerspulen-Bestand; in der Spalte <em>Leerspule</em> steht bei Spulen der Typ der wiederverwendbaren Spule, bei Refills die Leerspule, auf der sie stecken.</p>
     <p class="leise klein">Format: CSV mit Semikolon, wie Excel es speichert. Die Vorlage enthält alle Spalten und Beispielzeilen.</p>
     <div class="zeile"><button id="ip-vorlage">Vorlage öffnen</button>
-      ${art === "pywebview" ? `<button class="primaer" id="ip-waehlen">Datei auswählen…</button>` : ""}
+      <button class="primaer" id="ip-waehlen">Datei auswählen…</button>
       <input id="ip-pfad" placeholder="oder Pfad zur CSV einfügen" value="${esc(pfadVorher)}" style="flex:1;min-width:260px"><button id="ip-pruefen">Prüfen</button></div>
     <div id="ip-vorschau" class="abstand"></div>
     <div class="dialog-fuss"><button data-x="ab">Schließen</button><button class="primaer" data-x="ok" disabled>Importieren</button></div>`, { breit: true });
   const pfadFeld = $("#ip-pfad", el);
+  dateiFeld(pfadFeld, $("#ip-pruefen", el), art);
   const pruefe = async () => {
-    const pfad = pfadFeld.value.trim().replace(/^"|"$/g, "");
+    const pfad = dateiAus(pfadFeld);
     if (!pfad) return;
     const v = await versuch(() => api("bestand_import_pruefen", pfad));
     const z = v.zusammenfassung;
     $("#ip-vorschau", el).innerHTML = `
-      <div class="meldung ${z.fehler ? "fehler" : "ok"}">${z.zeilen} Zeilen · ${z.filamente_neu} neue Filamente · ${z.spulen} Rollen (${gramm(z.gramm)})${z.leerspulen ? ` · ${z.leerspulen} Leerspulen` : ""}${z.fehler ? ` · <strong>${z.fehler} Fehler</strong> – bitte in der Datei korrigieren, speichern und „Erneut prüfen“` : " · bereit zum Import"}</div>
+      <div class="meldung ${z.fehler ? "fehler" : "ok"}">${z.zeilen} Zeilen · ${z.filamente_neu} neue Filamente · ${z.spulen} Rollen (${gramm(z.gramm)})${z.leerspulen ? ` · ${z.leerspulen} Leerspulen` : ""}${z.fehler ? ` · <strong>${z.fehler} Fehler</strong> – bitte in der Datei korrigieren, speichern und ${art === "http" ? "neu auswählen" : "„Erneut prüfen“"}` : " · bereit zum Import"}</div>
       <div class="karte tabelle-karte" style="max-height:46vh"><table><thead><tr><th>Zeile</th><th>Art</th><th></th><th>Filament</th><th class="zahl">Anzahl</th><th class="zahl">Je Rolle</th><th>Lagerort</th><th>Hinweis</th></tr></thead><tbody>
       ${v.zeilen.map((r) => `<tr${r.fehler.length ? ' style="background:var(--fehler-hell)"' : ""}><td>${r.zeile}</td><td>${esc(r.art)}</td>
         <td>${r.filament ? punkt(r.filament.farbcode) : ""}</td>
@@ -891,18 +937,16 @@ async function importDialog(pfadVorher = "") {
     $("[data-x=ok]", el).disabled = !!z.fehler || !(z.spulen || z.leerspulen);
   };
   $("#ip-vorlage", el).onclick = async () => {
+    if (art === "http") { location.href = "/Bestand_Vorlage.csv"; return; }
     const p = await versuch(() => api("bestand_vorlage", true));
     hinweis("Vorlage: " + p);
   };
-  if ($("#ip-waehlen", el)) $("#ip-waehlen", el).onclick = async () => {
-    const p = await versuch(() => api("datei_waehlen", "csv"));
-    if (p) { pfadFeld.value = p; pruefe(); }
-  };
+  $("#ip-waehlen", el).onclick = async () => { if (await versuch(() => dateiWaehlen(pfadFeld, "csv"))) pruefe(); };
   $("#ip-pruefen", el).onclick = pruefe;
   pfadFeld.onkeydown = (e) => { if (e.key === "Enter") pruefe(); };
   $("[data-x=ab]", el).onclick = () => { dialogZu(); neuLaden(); };
   $("[data-x=ok]", el).onclick = async () => {
-    const r = await versuch(() => api("bestand_import_ausfuehren", pfadFeld.value.trim().replace(/^"|"$/g, "")));
+    const r = await versuch(() => api("bestand_import_ausfuehren", dateiAus(pfadFeld)));
     dialogZu();
     hinweis(`${r.spulen} Rollen importiert${r.nummern.length ? ` (Nr. ${r.nummern[0]}–${r.nummern[1]})` : ""}, ${r.filamente_neu} neue Filamente`);
     location.hash = "#bestand"; neuLaden();

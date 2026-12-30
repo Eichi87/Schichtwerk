@@ -15,6 +15,7 @@ BASIS = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(BASIS))
 TMP = Path(tempfile.mkdtemp(prefix="fv_test_"))
 os.environ["FV_DB"] = str(TMP / "test.db")
+os.environ["FV_SERVER"] = ""  # nie an den echten Server melden, auch wenn server.txt existiert
 
 from fv import datenbank, logik  # noqa: E402
 from fv.api import Api  # noqa: E402
@@ -36,6 +37,87 @@ def sha(p):
 def hook(pfad):
     return subprocess.run([sys.executable, str(BASIS / "hook.py"), str(pfad)], env=os.environ.copy(),
                           capture_output=True, text=True, timeout=60).returncode
+
+
+def server_test(gcode):
+    """Webserver, Upload und Meldung vom PC, alles mit eigener Datenbank auf einem freien Port."""
+    import http.client
+    import json
+    import threading
+    from fv import webserver
+    db = TMP / "server" / "filament.db"
+    srv = webserver.erstelle("127.0.0.1", 0, db)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    port = srv.server_address[1]
+
+    def ruf(methode, pfad, inhalt=None, **kopf):
+        v = http.client.HTTPConnection("127.0.0.1", port, timeout=20)
+        try:
+            v.request(methode, pfad, inhalt, {k.replace("_", "-"): w for k, w in kopf.items()})
+            r = v.getresponse()
+            return r.status, r.read()
+        finally:
+            v.close()
+
+    def api(name, *args, **kopf):
+        return json.loads(ruf("POST", "/api/" + name, json.dumps(args), **{"Content_Type": "application/json", **kopf})[1])
+
+    print("\nServer:")
+    s, seite = ruf("GET", "/")
+    pruefe("Server liefert die Oberfläche", s == 200 and b'name="schichtwerk-server"' in seite, str(s))
+    pruefe("Healthcheck antwortet mit 200", ruf("GET", "/healthcheck")[0] == 200)
+    pruefe("Andere Dateien sind nicht abrufbar",
+           [ruf("GET", p)[0] for p in ("/../fv/api.py", "/daten/filament.db", "/%2e%2e/server.py")] == [404] * 3)
+    pruefe("API über HTTP", api("uebersicht")["ok"])
+    pruefe("Nur vorgesehene Aufrufe", [ruf("POST", "/api/" + n, "[]", Content_Type="application/json")[0]
+                                       for n in ("_db", "__init__", "beenden", "datei_waehlen")] == [404] * 4)
+    pruefe("Fremde Seite, fremder Rechnername und Nicht-JSON werden abgelehnt", [
+        ruf("POST", "/api/spulen", "[]", Content_Type="application/json", Origin="http://boese.example")[0],
+        ruf("POST", "/api/spulen", "[]", Content_Type="application/json", Host="boese.example")[0],
+        ruf("POST", "/api/spulen", "[]", Content_Type="text/plain")[0],
+        ruf("POST", "/hochladen?name=a.csv", "x")[0]] == [403, 403, 415, 403])
+    pruefe("Serverpfade vom Client werden nicht geöffnet", not api("datei_importieren", str(TESTDATEI))["ok"])
+    kennung = json.loads(ruf("POST", "/hochladen?name=..%2F..%2FSkadis.gcode.3mf", TESTDATEI.read_bytes(), X_Schichtwerk="1")[1])["daten"]
+    imp = api("datei_importieren", kennung)
+    pruefe("Hochgeladene .gcode.3mf wird importiert", imp["ok"] and imp["daten"]["daten"]["gramm_gesamt"] == 94.03, str(imp.get("fehler", "")))
+    api("druck_bestaetigen", imp["daten"]["kandidat"]["id"], "nicht_gedruckt")
+
+    # hook.py mit Serveradresse; die lokale Datenbank darf dabei nicht angelegt werden
+    pc = TMP / "pc"
+    umgebung = {**os.environ, "FV_DB": str(pc / "filament.db")}
+
+    def hook_an(adresse):
+        return subprocess.run([sys.executable, str(BASIS / "hook.py"), str(gcode)], env={**umgebung, "FV_SERVER": adresse},
+                              capture_output=True, timeout=60).returncode
+
+    def warten():
+        return list((pc / "warteschlange").glob("*.json"))
+
+    rc = hook_an("http://127.0.0.1:1")
+    pruefe("Server aus: Exitcode 0, Meldung wartet auf dem PC", rc == 0 and len(warten()) == 1, f"{rc}, {len(warten())}")
+    alt = json.loads(warten()[0].read_text(encoding="utf-8"))
+    rc = hook_an(f"127.0.0.1:{port}")
+    offen = api("kandidaten")["daten"]["aktuell"]
+    pruefe("Server wieder da: Warteschlange leer, 1 Kandidat", rc == 0 and not warten() and len(offen) == 1, f"{len(warten())}, {len(offen)}")
+    pruefe("Kandidat vom PC hat dieselben Werte", offen and [f["gramm"] for f in offen[0]["daten"]["filamente"]] == [35.23, 17.51, 23.15, 18.14])
+    pruefe("Keine zweite Datenbank auf dem PC", not (pc / "filament.db").exists())
+
+    # Wiederholte und verspätete Meldungen
+    daten = alt[0]
+    alt_zeit = "2026-01-02 10:00:00"
+    a = api("druck_melden", daten | {"filamente": daten["filamente"][:1]}, "a.gcode", alt_zeit, "k1")
+    api("druck_bestaetigen", a["daten"]["kandidat"]["id"], "nicht_gedruckt")
+    b = api("druck_melden", daten | {"filamente": daten["filamente"][:1]}, "a.gcode", alt_zeit, "k1")
+    pruefe("Wiederholte Meldung wird nicht doppelt angelegt", b["ok"] and b["daten"]["kandidat"]["id"] == a["daten"]["kandidat"]["id"], str(b))
+    con = datenbank.verbinden(db)
+    zeit = con.execute("SELECT erstellt FROM druck WHERE id=?", (a["daten"]["kandidat"]["id"],)).fetchone()[0]
+    con.close()
+    pruefe("Verspätete Meldung behält die Zeit des Slicens", zeit == alt_zeit, zeit)
+    boese = json.loads(json.dumps(daten))
+    boese["filamente"][0]["farbe"] = '"><script>'
+    pruefe("Ungültige Druckdaten werden abgelehnt", not api("druck_melden", boese)["ok"] and not api("druck_melden", {})["ok"])
+    srv.shutdown()
+    srv.server_close()
 
 
 def main():
@@ -370,6 +452,7 @@ def main():
     v3 = bestand_import.pruefen(con, vorlage)
     pruefe("Vorlage selbst ist fehlerfrei importierbar", v3["zusammenfassung"]["fehler"] == 0, str(v3["zusammenfassung"]))
     con.close()
+    server_test(gcode)
 
     fehler = [e for e in ERGEBNISSE if not e[1]]
     print(f"\n{len(ERGEBNISSE) - len(fehler)} von {len(ERGEBNISSE)} Prüfungen bestanden.")

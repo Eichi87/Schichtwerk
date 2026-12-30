@@ -3,6 +3,9 @@
 *.db-wal
 *.db-shm
 logs/
+server.txt
+daten/uploads/
+daten/warteschlange/
 __pycache__/
 *.pyc
 install_hinweis.txt

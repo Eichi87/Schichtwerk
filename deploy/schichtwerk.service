@@ -1,0 +1,24 @@
+[Unit]
+Description=Schichtwerk (3D-Druck-Verwaltung)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=schichtwerk
+Group=schichtwerk
+WorkingDirectory=/opt/schichtwerk
+ExecStart=/usr/bin/python3 /opt/schichtwerk/server.py
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=FV_DB=/var/lib/schichtwerk/filament.db
+Environment=FV_PORT=8080
+# Eigene Werte (FV_PORT, FV_HOSTNAMEN …), überschreibt die Zeilen oben
+EnvironmentFile=-/etc/schichtwerk/schichtwerk.env
+StateDirectory=schichtwerk
+StateDirectoryMode=0750
+UMask=0027
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

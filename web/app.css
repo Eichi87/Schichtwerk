@@ -186,3 +186,12 @@ tr.storniert td { color: var(--leise, #8a8f98); text-decoration: line-through; }
 tr.storniert td:last-child, tr.storniert td:nth-child(2) { text-decoration: none; }
 .klickbar { cursor: pointer; }
 .klickbar:hover { border-color: var(--akzent, #2f6f5e); }
+
+/* Handy im Browser: Navigation oben statt links */
+@media (max-width: 600px) {
+  .layout { flex-direction: column; }
+  .seitenleiste { width: auto; flex: none; flex-direction: row; overflow-x: auto; white-space: nowrap; height: auto; position: static; }
+  .seitenleiste .marke, .nav-fuss { display: none; }
+  .inhalt { padding: 12px; min-width: 0; }
+  .tabelle-karte { overflow-x: auto; }
+}

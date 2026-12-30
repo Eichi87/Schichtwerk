@@ -2,12 +2,14 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 import sqlite3
 from datetime import datetime, timedelta
 
 from . import datenbank as dbm
-from .gcode_parser import meter_zu_gramm
+from .gcode_parser import KATEGORIEN, filament_schluessel, fingerabdruck, meter_zu_gramm
+from .meldung import text_aus_abgleich
 
 
 class Fehler(Exception):
@@ -993,10 +995,12 @@ def druck(con, druck_id: int) -> dict:
     return _druck_dict(r)
 
 
-def kandidat_anlegen(con, daten: dict, quelle: str = "slicer", datei: str = "") -> dict:
+def kandidat_anlegen(con, daten: dict, quelle: str = "slicer", datei: str = "", zeit: datetime | None = None) -> dict:
     """Legt einen Druckkandidaten an. Gleicher Fingerabdruck & offen -> nur aktualisieren.
-    Neuer Kandidat mit gleicher Filamentliste ersetzt offene ältere aus den letzten N Stunden."""
-    jetzt = _jetzt()
+    Neuer Kandidat mit gleicher Filamentliste ersetzt offene ältere aus den letzten N Stunden.
+    `zeit`: wann geslicet wurde, falls die Meldung verspätet ankommt."""
+    zeit = min(zeit or datetime.now(), datetime.now())
+    jetzt = zeit.strftime("%Y-%m-%d %H:%M:%S")
     roh = json.dumps(daten, ensure_ascii=False)
     vorhanden = con.execute(
         "SELECT id FROM druck WHERE status='offen' AND fingerabdruck=? ORDER BY id DESC LIMIT 1",
@@ -1013,7 +1017,7 @@ def kandidat_anlegen(con, daten: dict, quelle: str = "slicer", datei: str = "") 
          daten["layer_gesamt"], daten["gramm_gesamt"], daten["kosten_gesamt"], datei, roh))
     neu_id = cur.lastrowid
     stunden = float(dbm.einstellung(con, "ersetzen_stunden") or 2)
-    grenze = (datetime.now() - timedelta(hours=stunden)).strftime("%Y-%m-%d %H:%M:%S")
+    grenze = (zeit - timedelta(hours=stunden)).strftime("%Y-%m-%d %H:%M:%S")
     alte = [r["id"] for r in con.execute(
         "SELECT id FROM druck WHERE status='offen' AND filament_schluessel=? AND id<? AND aktualisiert>=?",
         (daten["filament_schluessel"], neu_id, grenze))]
@@ -1021,6 +1025,73 @@ def kandidat_anlegen(con, daten: dict, quelle: str = "slicer", datei: str = "") 
         con.execute("UPDATE druck SET status='ersetzt', ersetzt_durch=? WHERE id=?", (neu_id, a))
     con.commit()
     return {"id": neu_id, "neu": True, "ersetzt": alte}
+
+
+def druckdaten_pruefen(daten) -> dict:
+    """Übernimmt aus einer Meldung vom PC nur bekannte Felder mit festem Typ.
+
+    Die Werte landen in der Oberfläche und in Buchungen, deshalb nichts ungeprüft speichern."""
+    def z(wert) -> float:
+        x = float(wert)
+        if not 0 <= x < 1e7:
+            raise ValueError("Zahl außerhalb des Bereichs")
+        return x
+
+    def t(wert) -> str:
+        return str(wert or "")[:300]
+
+    try:
+        filamente = []
+        for f in daten["filamente"]:
+            farbe = t(f["farbe"]).upper()
+            if not re.fullmatch(r"(#[0-9A-F]{6}([0-9A-F]{2})?)?", farbe):
+                raise ValueError("Farbe")
+            filamente.append({
+                "index": int(z(f["index"])), "gramm": z(f["gramm"]), "meter": z(f["meter"]),
+                "profil": t(f["profil"]), "filament_id": t(f["filament_id"]), "farbe": farbe,
+                "typ": t(f["typ"]), "hersteller": t(f["hersteller"]), "preis_kg": z(f["preis_kg"]),
+                "dichte": z(f["dichte"]), "durchmesser": z(f["durchmesser"]), "kosten": z(f["kosten"]),
+                "aufteilung": {k: z(f["aufteilung"].get(k, 0)) for k in KATEGORIEN},
+                "e_gramm": float(f["e_gramm"]), "layeranteile": [float(a) for a in f["layeranteile"]],
+            })
+            if not all(math.isfinite(a) for a in [filamente[-1]["e_gramm"], *filamente[-1]["layeranteile"]]):
+                raise ValueError("Layeranteile")
+            if not filamente[-1]["layeranteile"]:
+                raise ValueError("Layeranteile fehlen")
+        if not filamente:
+            raise ValueError("keine Filamente")
+        sauber = {
+            "quelle": t(daten["quelle"]), "layer_gesamt": int(z(daten["layer_gesamt"])),
+            "gramm_gesamt": z(daten["gramm_gesamt"]), "kosten_gesamt": z(daten["kosten_gesamt"]),
+            "drucker": t(daten["drucker"]), "druckzeit": t(daten["druckzeit"]), "filamente": filamente,
+        }
+    except (KeyError, TypeError, ValueError, AttributeError, OverflowError) as e:
+        raise Fehler(f"Druckdaten unvollständig oder ungültig ({e})") from e
+    sauber["filament_schluessel"] = filament_schluessel(filamente)
+    sauber["fingerabdruck"] = fingerabdruck(sauber)
+    return sauber
+
+
+def druck_melden(con, daten: dict, datei: str = "", zeit: str = "", kennung: str = "") -> dict:
+    """Druckkandidat vom Bambu-Studio-Skript auf dem PC. Dieselbe Kennung wird nur einmal angelegt,
+    auch wenn der PC die Antwort nicht bekommen hat und die Meldung wiederholt."""
+    daten = druckdaten_pruefen(daten)
+    kennung = str(kennung or "")[:64]
+    abgleich = ams_abgleich(con, daten)
+    vorhanden = kennung and con.execute(
+        "SELECT id FROM druck WHERE quelle='slicer' AND json_extract(daten, '$.meldung_id')=?", (kennung,)).fetchone()
+    if vorhanden:
+        erg = {"id": vorhanden["id"], "neu": False, "ersetzt": []}
+    else:
+        try:
+            wann = datetime.strptime(zeit, "%Y-%m-%d %H:%M:%S") if zeit else None
+        except (TypeError, ValueError):
+            raise Fehler("Ungültige Zeitangabe")
+        daten["ams_abgleich"] = abgleich
+        daten["meldung_id"] = kennung
+        erg = kandidat_anlegen(con, daten, quelle="slicer", datei=str(datei or "")[:300], zeit=wann)
+    titel, zeilen = text_aus_abgleich(abgleich, daten["gramm_gesamt"])
+    return {"kandidat": erg, "titel": titel, "zeilen": zeilen}
 
 
 def kandidaten(con) -> dict:
