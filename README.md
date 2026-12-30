@@ -13,3 +13,7 @@ Daten in SQLite. Auf dem PC: Programmfenster mit pywebview, Windows, Python 3. A
 Einrichtung und Bedienung: siehe [LIESMICH.md](LIESMICH.md). Selbsttest: `python tests/selbsttest.py`.
 
 `daten/Druckparameter.csv` ist die Druckparameter-Tabelle für den eigenen Bestand (Import über Filamente → „Druckparameter importieren“).
+
+## Neue Version veröffentlichen
+
+Die Nummer in der Datei `VERSION` erhöhen und nach `main` bringen. GitHub führt dann den Selbsttest aus und legt Release und Git-Tag (`v` + Nummer) selbst an. Bleibt die Nummer gleich, passiert nichts. Fehlerbehebung: letzte Stelle erhöhen, neue Funktion: mittlere Stelle.

@@ -1,0 +1,50 @@
+# Legt ein GitHub-Release samt Git-Tag an, sobald in main eine neue Nummer in der Datei VERSION steht.
+# Gibt es die Version schon, passiert nichts.
+name: Release
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Version prüfen
+        id: version
+        run: |
+          version="$(tr -d '[:space:]' < VERSION)"
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error file=VERSION::Erwartet wird eine Nummer wie 1.2.3, gefunden: '$version'"
+            exit 1
+          fi
+          tag="v$version"
+          gefunden="$(git ls-remote --tags origin "refs/tags/$tag")"
+          if [ -n "$gefunden" ]; then
+            echo "$tag gibt es schon, nichts zu tun."
+            echo "neu=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "$tag ist neu."
+            echo "neu=true" >> "$GITHUB_OUTPUT"
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      - name: Selbsttest
+        if: steps.version.outputs.neu == 'true'
+        run: python3 tests/selbsttest.py
+
+      - name: Release anlegen
+        if: steps.version.outputs.neu == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$TAG" --generate-notes
