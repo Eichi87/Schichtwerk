@@ -2,6 +2,7 @@
 
 Läuft nur, solange das Fenster offen ist. Kein Server nach außen, kein
 Hintergrunddienst. Ein zweiter Start holt das vorhandene Fenster nach vorn.
+Steht in server.txt eine Adresse, öffnet sich stattdessen der Server im Browser.
 """
 import logging
 import sys
@@ -36,6 +37,16 @@ def andere_instanz_aktiv() -> bool:
 
 
 def main():
+    from fv import fernmeldung
+    adresse = fernmeldung.server_adresse()
+    if adresse:  # Daten liegen auf dem Server: dort öffnen, damit nicht zwei Bestände entstehen
+        import webbrowser
+        webbrowser.open(adresse)
+        try:
+            fernmeldung.senden(adresse)
+        except fernmeldung.NichtErreichbar as e:
+            logging.warning("Server %s nicht erreichbar: %s", adresse, e)
+        return
     if andere_instanz_aktiv():
         return
     import webview

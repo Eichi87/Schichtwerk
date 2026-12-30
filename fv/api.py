@@ -53,6 +53,10 @@ class Api:
         return logik.druck_bestaetigen(con, int(druck_id), ergebnis, zuordnung or {}, abbruch_layer)
 
     @_aufruf
+    def druck_melden(self, con, daten, datei="", zeit="", kennung=""):
+        return logik.druck_melden(con, daten, datei, zeit, kennung)
+
+    @_aufruf
     def alle_gedruckt(self, con, ids):
         ergebnisse = []
         for i in ids:

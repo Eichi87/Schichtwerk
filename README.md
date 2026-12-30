@@ -1,6 +1,6 @@
 # Schichtwerk
 
-Lokale Filamentverwaltung für einen Bambu Lab P1S mit AMS – ohne Fork von Bambu Studio, ohne Dienst im Netzwerk.
+Filamentverwaltung für einen Bambu Lab P1S mit AMS – ohne Fork von Bambu Studio. Läuft als Programm auf dem Windows-PC oder als Webserver im Heimnetz.
 
 - **Bestand:** Rollen, Refills, Leerspulen, Lagerorte, AMS-Slots
 - **Verbrauch:** Post-Processing-Skript in Bambu Studio liest beim Slicen den Verbrauch aus dem G-Code (inkl. Purge, Prime Tower, Support); der Druck wird in der App bestätigt oder als abgebrochen erfasst
@@ -8,7 +8,7 @@ Lokale Filamentverwaltung für einen Bambu Lab P1S mit AMS – ohne Fork von Bam
 - **Leergewichte:** alles optional – Vollgewicht beim Auspacken, leere Spule, Papprolle; Mittelwerte je Spulenart, Wiegungen rechnen live
 - **Farben & Druckparameter:** Hex und RGB, AMS-Profil, Düse/Bett/Trocknung, CSV-Import
 
-Programmfenster mit pywebview, Daten in SQLite. Windows, Python 3.
+Daten in SQLite. Auf dem PC: Programmfenster mit pywebview, Windows, Python 3. Auf dem Server: `server.py`, nur Python-Standardbibliothek, siehe [SERVER.md](SERVER.md).
 
 Einrichtung und Bedienung: siehe [LIESMICH.md](LIESMICH.md). Selbsttest: `python tests/selbsttest.py`.
 
